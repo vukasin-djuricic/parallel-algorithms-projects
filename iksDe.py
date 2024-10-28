@@ -5,23 +5,23 @@ from PIL import Image
 import numpy as np
 from scipy.ndimage import gaussian_filter
 
-malo_poveci_commit = "jak iskreno"
-print(malo_poveci_commit)
-
 def process_command(command):
     if command == "komanda1":
         print(f"Ovo je prva komanda: {command}.")
     elif command == "kraj":
         sys.exit(0)
     else:
-        print(f"Nepoznata komanda: {command}")
+        print("Nepoznata komanda: {command}")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Obrada komandi.")
-    parser.add_argument('command', type=str, help='Komanda koju želite da izvršite.')
+    parser.add_argument('command', type=str, help='Komanda koju želite da izvršite.', nargs='?')
 
-    args = parser.parse_args()
-    process_command(args.command)
+    running = True
+
+    while running:
+        command = input("> ")
+        process_command(command)
 
 def grayscale(image_array):
     red_channel = image_array[..., 0]
@@ -32,9 +32,6 @@ def grayscale(image_array):
     grayscale_image = (red_channel * 0.299 + green_channel * 0.587 + blue_channel * 0.114)
     return grayscale_image.astype(np.uint8)
 
-# Napomena: prikazujemo samo 1 kanal kao izlaz
-
-# sigma: Vrednost standardne devijacije
 def gaussian_blur(image_array, sigma=1):
     # Primena Gaussian blur na R, G, B kanale
     red_channel = gaussian_filter(image_array[..., 0], sigma=sigma)
@@ -84,5 +81,4 @@ def load_JSON_file(json_path):
         print(params)
         first_param = params.get('first')
         print(f"First param: {first_param}")
-
-load_JSON_file("example.json")
+#load_JSON_file(example.json)
