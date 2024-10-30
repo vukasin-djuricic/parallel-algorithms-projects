@@ -7,7 +7,7 @@ from scipy.ndimage import gaussian_filter
 
 def load_image(image_path):
     image = Image.open(image_path)
-    image.show()
+    #image.show()
     return np.array(image)
 #image_array = load_image("example.png")
 
@@ -15,14 +15,15 @@ def adjust_brightness(image_array, factor=1.0):
     mean_intensity = np.mean(image_array, axis=(0, 1), keepdims=True)  # Računanje srednje vrednosti piksela
     image_array = (image_array - mean_intensity) * factor + mean_intensity  # Skaliranje prema srednjoj vrednosti
 
-    '''
+    
     # Ručno implementirani clamp
     adjusted_image = np.where(image_array < 0, 0, image_array)  # Postavljanje vrednosti ispod 0 na 0
     adjusted_image = np.where(adjusted_image > 255, 255, adjusted_image)  # Postavljanje vrednosti iznad 255 na 255
-    '''
+    
 
     # Osiguravamo da vrednosti ostanu između 0 i 255
-    adjusted_image = np.clip(image_array, 0, 255)
+    adjusted_image = np.clip(image_array, 0, 255).astype(np.uint8)
+
     tmp_image = Image.fromarray(adjusted_image)
     tmp_image.show()
 
@@ -82,7 +83,7 @@ def process_command(command):
         gaussian_blur(load_image("doge.png"))
     elif command == "bright":
         print(f"Brightness komanda: {command}.")
-        adjust_brightness(load_image("doge.png"))
+        adjust_brightness(load_image("doge.png"), 2)
     else:
         print("Nepoznata komanda: {command}")
 
