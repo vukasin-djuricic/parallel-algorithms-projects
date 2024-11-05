@@ -14,3 +14,6 @@ pipx install numpy
 
 pipx install scipy
 /opt/homebrew/bin/python3 -m pip install scipy --break-system-packages
+
+KOMANDE (sintaksa):
+process:<*.json>

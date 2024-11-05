@@ -13,13 +13,50 @@ import tkinter as tk #za otvaranje fajla
 from tkinter import filedialog
 
 image_registry = {}
+#format: {id: {"path": "path/to/image", "tasks": [task_id1, task_id2], "marked_for_deletion": False}}
 task_registry = {}
+#format: {task_id: {"id": task_id, "id_slike": image_id, "filter": "filter", "status": "cekanje", "marked_for_deletion": False}}
 exit_signal = threading.Event()
 command_queue = queue.Queue()
 image_counter = 0  # Brojac za ID-eve slika
 task_counter = 0  # Brojac za ID-eve zadataka
 mutex = threading.Lock()  # Mutex za sinhronizaciju pristupa registrima
 
+def load_JSON_file(json_path):
+    try:
+        with open(json_path) as f:
+            params = json.load(f)
+            #first_param = params.get('first')
+            #print(f"First param: {first_param}")
+            return params.get('slika'),params.get('filter')
+    except Exception as e:
+        print(f"Failed to load JSON file: {e}")
+#load_JSON_file(example.json)
+        
+def list_images():
+    if not image_registry:
+        print("empty")
+        return
+
+    for image_id, data in image_registry.items():
+        print(f"id: {image_id}, path: {data['path']}")
+
+def delete_image(image_id):
+    if image_id not in image_registry:
+        print(f"image {image_id} does not exist")
+        return
+
+    image_registry[image_id]["marked_for_deletion"] = True
+    
+    tmp = image_registry[image_id]["tasks"]
+    for task_id in tmp:
+        if(task_registry[task_id]["status"] != "finished"):
+            print("waiting for filters to apply: {image_id}")
+            return
+
+    os.remove(image_registry[image_id]["path"])
+    del image_registry[image_id]
+    print(f"Image: {image_id} is deleted")
 
 
 def main_command_thread():
@@ -37,7 +74,7 @@ def main_command_thread():
         try:
             #Blokira se dok se ne unese komanda, prvo resenje je bilo da imamo daemon thread koji ceka na komande,
             #ali pravi problem u kombinaciji sa tkinterom, pa je ovo resenje bolje
-            command = input("Enter command: ").strip()
+            command = input("Enter command: ")
 
             if command == "add":
                 # MORA U GLAVNOJ NITI JER TKINTER NA MACOS SE PODRAZUMEVA Da MORA NA MAINTHREAD !!!!
@@ -46,13 +83,43 @@ def main_command_thread():
                     threading.Thread(target=process_command, args=(f"add:{file_path}",)).start()
                 else:
                     print("No image selected.")
+            elif command == "exit":
+                print("Exiting...")
+                exit_signal.set()#da ne bi morao opet enter da se pritisne
             elif command:
-                #kreiramo novu nit za obradu komande
+                # nova nit za obradu komande
                 threading.Thread(target=process_command, args=(command,)).start()
         except queue.Empty:
             continue  #nastavi petlju ako nema komandi u redu
 
+def process_command(command):#za svaku komandu treba da postoji posebna nit
+    #add, process, delete, list,describe, exit.
+    """
+        load_image("doge.png")
+        grayscale(load_image("doge.png"))
+        gaussian_blur(load_image("doge.png"))
+        adjust_brightness(load_image("doge.png"), 2)
+        """
+    if command.startswith("add:"):
+        file_path = command.split(":", 1)[1]#uzima 2. el niza
+        threading.Thread(target = add_image, args=(file_path,)).start()
+    elif command.startswith("process:"):
+        parts = command.split(":", 1)
+        threading.Thread(target=process_image, args=(parts[1].strip(),)).start()
+    elif command.startswith("process"):
+        print("Error: Incorrect format. Use 'process:<json_file>' or 'process: <json_file>'.")
+    elif command == "list":
+        list_images()
+    elif command.startswith("delete:"):
+        image_id = int(command.split(":", 1)[1])
+        delete_image(image_id)
+    else:
+        print(f"Unknown command: {command}")
 
+    #elif command == "exit":
+    #    print("Exiting...")
+    #    exit_signal.set()
+        
 
 def select_image():
     root = tk.Tk()
@@ -146,47 +213,28 @@ def add_image(image_path):
     if not os.path.exists(target_directory):
         os.makedirs(target_directory)  # Kreiraj direktorijum ako ne postoji
     
-    unique_id = image_counter
 
     with mutex:
+        unique_id = image_counter
         image_counter += 1#jer moze i proces da dodaje sliku
     
     target_path = os.path.join(target_directory, f"{unique_id}_{os.path.basename(image_path)}")#dodaj ID u ime slike
     shutil.copy(image_path, target_path)  # Kopiraj sliku
-    
-    image_registry[unique_id] = {"path": target_path, "tasks": [], "marked_for_deletion": False}
+
+    with mutex:
+        image_registry[unique_id] = {"path": target_path,"created_by_task":"", "tasks": [], "marked_for_deletion": False}
     print(f"image: {unique_id} added at {target_path}")
+
+
 
 def process_image(json_path):
     global task_counter
     with mutex:
         task_counter += 1
-
-    
-    pass
-
-
-def process_command(command):#za svaku komandu treba da postoji posebna nit
-    #add, process, delete, list,describe, exit.
-    """
-        load_image("doge.png")
-        grayscale(load_image("doge.png"))
-        gaussian_blur(load_image("doge.png"))
-        adjust_brightness(load_image("doge.png"), 2)
-        """
-    if command.startswith("add:"):
-        file_path = command.split(":", 1)[1]#uzima 2. el niza
-        threading.Thread(target = add_image, args=(file_path,)).start()
-    elif command.startswith("process:"):
-        json_path = int(command.split(":", 1)[1])
-        threading.Thread(target = process_image, args=(json_path,)).start()
-    elif command == "exit":
-        print("Exiting...")
-        exit_signal.set()
-
-    
-
-    
+    #treba samo da doda u listu takskova
+    id_slike, filter_ = load_JSON_file(json_path)
+    with mutex:
+        task_registry[task_counter] = {"id":task_counter, "id_slike": id_slike, "filter": filter_,"status":"waiting", "marked_for_deletion": False}
 
 if __name__ == "__main__":
     
@@ -194,11 +242,3 @@ if __name__ == "__main__":
     #main_thread.start()
     main_command_thread()
 
-
-def load_JSON_file(json_path):
-    with open(json_path) as f:
-        params = json.load(f)
-        print(params)
-        first_param = params.get('first')
-        print(f"First param: {first_param}")
-#load_JSON_file(example.json)
