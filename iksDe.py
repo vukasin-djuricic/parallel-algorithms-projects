@@ -4,7 +4,78 @@ import sys
 from PIL import Image
 import numpy as np
 from scipy.ndimage import gaussian_filter
+import multiprocessing as mp
+import os #za kreiranje direktorijuma
+import threading
+import queue
+import shutil #za kopiranje fajlova
+import tkinter as tk #za otvaranje fajla
+from tkinter import filedialog
 
+image_registry = {}
+task_registry = {}
+exit_signal = threading.Event()
+command_queue = queue.Queue()
+image_counter = 0  # Brojac za ID-eve slika
+task_counter = 0  # Brojac za ID-eve zadataka
+mutex = threading.Lock()  # Mutex za sinhronizaciju pristupa registrima
+
+
+
+def main_command_thread():
+    # Inicijalizacija registara i potrebnih niti/procesa
+    global image_registry
+    image_registry = {}
+    global task_registry
+    task_registry = {}
+
+
+    while not exit_signal.is_set():
+        #periodično proverava da li postoji tekst za ispis na komandnoj liniji
+        check_and_print_messages()
+
+        try:
+            #Blokira se dok se ne unese komanda, prvo resenje je bilo da imamo daemon thread koji ceka na komande,
+            #ali pravi problem u kombinaciji sa tkinterom, pa je ovo resenje bolje
+            command = input("Enter command: ").strip()
+
+            if command == "add":
+                # MORA U GLAVNOJ NITI JER TKINTER NA MACOS SE PODRAZUMEVA Da MORA NA MAINTHREAD !!!!
+                file_path = select_image()
+                if file_path:
+                    threading.Thread(target=process_command, args=(f"add:{file_path}",)).start()
+                else:
+                    print("No image selected.")
+            elif command:
+                #kreiramo novu nit za obradu komande
+                threading.Thread(target=process_command, args=(command,)).start()
+        except queue.Empty:
+            continue  #nastavi petlju ako nema komandi u redu
+
+
+
+def select_image():
+    root = tk.Tk()
+    root.withdraw()  # sakrij root window
+    file_path = filedialog.askopenfilename(
+        title="Select an image",
+        filetypes=[
+            #("Image Files", "*.png *.jpg *.jpeg *.bmp *.gif"),
+            ("All Files", "*.*"),
+            ("All Files", "*.*")
+        ]
+    )
+    return file_path
+
+
+
+
+def check_and_print_messages():
+    #QUEUE
+    #(stiže od komandi list i describe kroz poseban red za poruke (Queue)).
+    pass
+
+#region Image processing
 def load_image(image_path):
     image = Image.open(image_path)
     #image.show()
@@ -66,38 +137,62 @@ def gaussian_blur(image_array, sigma=1):
 
     # Osigurajte da su vrednosti u validnom opsegu
     return blurred_image.astype(np.uint8)
+#endregion
 
-def process_command(command):
-    if command == "komanda1":
-        print(f"Ovo je prva komanda: {command}.")
-    elif command == "kraj":
-        sys.exit(0)
-    elif command == "show":
-        print(f"Ovo je druga komanda: {command}.")
+
+def add_image(image_path):
+    global image_counter
+    target_directory = "./slike"
+    if not os.path.exists(target_directory):
+        os.makedirs(target_directory)  # Kreiraj direktorijum ako ne postoji
+    
+    unique_id = image_counter
+
+    with mutex:
+        image_counter += 1#jer moze i proces da dodaje sliku
+    
+    target_path = os.path.join(target_directory, f"{unique_id}_{os.path.basename(image_path)}")#dodaj ID u ime slike
+    shutil.copy(image_path, target_path)  # Kopiraj sliku
+    
+    image_registry[unique_id] = {"path": target_path, "tasks": [], "marked_for_deletion": False}
+    print(f"image: {unique_id} added at {target_path}")
+
+def process_image(json_path):
+    global task_counter
+    with mutex:
+        task_counter += 1
+
+    
+    pass
+
+
+def process_command(command):#za svaku komandu treba da postoji posebna nit
+    #add, process, delete, list,describe, exit.
+    """
         load_image("doge.png")
-    elif command == "gray":
-        print(f"Ovo je druga komanda: {command}.")
         grayscale(load_image("doge.png"))
-    elif command == "blur":
-        print(f"Blur komanda: {command}.")
         gaussian_blur(load_image("doge.png"))
-    elif command == "bright":
-        print(f"Brightness komanda: {command}.")
         adjust_brightness(load_image("doge.png"), 2)
-    else:
-        print("Nepoznata komanda: {command}")
+        """
+    if command.startswith("add:"):
+        file_path = command.split(":", 1)[1]#uzima 2. el niza
+        threading.Thread(target = add_image, args=(file_path,)).start()
+    elif command.startswith("process:"):
+        json_path = int(command.split(":", 1)[1])
+        threading.Thread(target = process_image, args=(json_path,)).start()
+    elif command == "exit":
+        print("Exiting...")
+        exit_signal.set()
+
+    
+
+    
 
 if __name__ == "__main__":
-    #parser = argparse.ArgumentParser(description="Obrada komandi.")
-    #parser.add_argument('command', type=str, help='Komanda koju želite da izvršite.', nargs='?')
     
-    #^^ako zelimo da pokrenemo program na nacin: python iksDe.py komanda1
-
-    running = True
-
-    while running:
-        command = input("> ")
-        process_command(command)
+    #main_thread = threading.Thread(target=main_command_thread)
+    #main_thread.start()
+    main_command_thread()
 
 
 def load_JSON_file(json_path):
