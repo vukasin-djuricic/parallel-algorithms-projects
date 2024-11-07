@@ -10,6 +10,7 @@ import threading
 import queue
 import shutil #za kopiranje fajlova
 import tkinter as tk #za otvaranje fajla
+import copy
 from tkinter import filedialog
 
 image_registry = {}
@@ -21,18 +22,47 @@ command_queue = queue.Queue()
 image_counter = 0  # Brojac za ID-eve slika
 task_counter = 0  # Brojac za ID-eve zadataka
 mutex = threading.Lock()  # Mutex za sinhronizaciju pristupa registrima
+delete_condition = threading.Condition()
 
 def load_JSON_file(json_path):
     try:
         with open(json_path) as f:
             params = json.load(f)
-            #first_param = params.get('first')
+            print(params.get('slika')+" "+params.get('filter'))
             #print(f"First param: {first_param}")
-            return params.get('slika'),params.get('filter')
+            return params.get('slika').strip(),params.get('filter').strip()
     except Exception as e:
         print(f"Failed to load JSON file: {e}")
 #load_JSON_file(example.json)
         
+def describe_image(image_id):
+    #da li slika postoji u registru
+    if image_id not in image_registry:
+        print(f"image {image_id} does not exist")
+        return
+    
+    #prikupljanje informacija o slici
+    with mutex:
+        image_info = copy.deepcopy(image_registry[image_id])
+    #ISTO da li stavimo kompletan ispis u mutex ili samo prikupljanje podataka
+    print(f"Description of image: {image_id}")
+    print(f" - Path: {image_info['path']}")
+    print(f" - For deletion: {image_info['marked_for_deletion']}")
+    print(f" - Associated tasks:")
+
+    # Prikazivanje povezanih zadataka
+    for task_id in image_info['tasks']:
+        if task_id in task_registry:
+            task_info = task_registry[task_id]
+            print(f"   - Task ID: {task_info['id']}")
+            print(f"     - Filter: {task_info['filter']}")
+            print(f"     - Status: {task_info['status']}")
+            print(f"     - Marked for deletion: {task_info['marked_for_deletion']}")
+        else:
+            print(f"   - Task ID: {task_id} not found in task registry.")
+
+
+
 def list_images():
     if not image_registry:
         print("empty")
@@ -41,18 +71,26 @@ def list_images():
     for image_id, data in image_registry.items():
         print(f"id: {image_id}, path: {data['path']}")
 
+
 def delete_image(image_id):
     if image_id not in image_registry:
         print(f"image {image_id} does not exist")
         return
-
-    image_registry[image_id]["marked_for_deletion"] = True
+    with mutex:
+        image_registry[image_id]["marked_for_deletion"] = True
     
-    tmp = image_registry[image_id]["tasks"]
-    for task_id in tmp:
-        if(task_registry[task_id]["status"] != "finished"):
-            print("waiting for filters to apply: {image_id}")
-            return
+    
+    flag_za_brisanje = False
+    while flag_za_brisanje == False:
+        flag_za_brisanje = True
+        with mutex:
+            tmp = image_registry[image_id]["tasks"]#jer lista moze da se menja
+            for task_id in tmp:
+                if(task_registry[task_id]["status"] != "finished"):
+                    print("waiting for filters to apply: {image_id}")
+                    flag_za_brisanje = False
+            if not flag_za_brisanje:#da ustedimo malo performanse
+                delete_condition.wait()
 
     os.remove(image_registry[image_id]["path"])
     del image_registry[image_id]
@@ -74,7 +112,8 @@ def main_command_thread():
         try:
             #Blokira se dok se ne unese komanda, prvo resenje je bilo da imamo daemon thread koji ceka na komande,
             #ali pravi problem u kombinaciji sa tkinterom, pa je ovo resenje bolje
-            command = input("Enter command: ")
+            
+            command = input()#Enter command: ")
 
             if command == "add":
                 # MORA U GLAVNOJ NITI JER TKINTER NA MACOS SE PODRAZUMEVA Da MORA NA MAINTHREAD !!!!
@@ -103,15 +142,26 @@ def process_command(command):#za svaku komandu treba da postoji posebna nit
     if command.startswith("add:"):
         file_path = command.split(":", 1)[1]#uzima 2. el niza
         threading.Thread(target = add_image, args=(file_path,)).start()
-    elif command.startswith("process:"):
-        parts = command.split(":", 1)
-        threading.Thread(target=process_image, args=(parts[1].strip(),)).start()
     elif command.startswith("process"):
-        print("Error: Incorrect format. Use 'process:<json_file>' or 'process: <json_file>'.")
+        parts = command.split(" ", 1)
+        threading.Thread(target=process_image, args=(parts[1].strip(),)).start()
     elif command == "list":
         list_images()
-    elif command.startswith("delete:"):
-        image_id = int(command.split(":", 1)[1])
+    elif command.startswith("describe"):
+        parts = command.split(" ", 1)
+        #image_id = int(command.split(" ", 1)[1])
+        if(len(parts) < 2):
+            print("no image id provided")
+            return
+        image_id = int(parts[1].strip())
+        describe_image(image_id)
+    elif command.startswith("delete"):
+        parts = command.split(" ", 1)
+        #image_id = int(command.split(" ", 1)[1])
+        if(len(parts) < 2):
+            print("no image id provided")
+            return
+        image_id = int(parts[1].strip())
         delete_image(image_id)
     else:
         print(f"Unknown command: {command}")
@@ -229,12 +279,30 @@ def add_image(image_path):
 
 def process_image(json_path):
     global task_counter
-    with mutex:
-        task_counter += 1
     #treba samo da doda u listu takskova
-    id_slike, filter_ = load_JSON_file(json_path)
+    try:
+        id_slike_str, filter_ = load_JSON_file(json_path)
+    except Exception as e:
+        print("JSON error: ", e)
+        return
+    #print(f"Processing image {id_slike},{type(id_slike)} with filter {filter_},{type(filter_)}")
+    #print(type(image_registry),type(image_registry.keys()))
+    id_slike = int(id_slike_str)
+    if(id_slike not in image_registry):
+        print("image does not exist")
+        return
+    if(image_registry[id_slike]["marked_for_deletion"]):
+        print("image is marked for deletion")
+        return
     with mutex:
         task_registry[task_counter] = {"id":task_counter, "id_slike": id_slike, "filter": filter_,"status":"waiting", "marked_for_deletion": False}
+        image_registry[id_slike]["tasks"].append(task_counter)
+        task_counter += 1
+
+    #kada se sve zavrsi onda notify_all, sto bi trebalo da se desi u drugom procesu ?
+
+    #with delete_condition:
+    #    delete_condition.notify_all() # - izaziva
 
 if __name__ == "__main__":
     
