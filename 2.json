@@ -1,4 +1,4 @@
 {
     "slika": "0",
-    "filter": "blur"
+    "filter": "gaussian_blur"
 }
