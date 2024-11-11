@@ -4,6 +4,7 @@
 # fali da se setuje finished za task
 #trebaju se dodati conditioni koji ce cekati da se zavrsi obrada slike pre nego sto se obrise
 #kao i oni koji trebaju da cekaju iz nekog razloga
+#SAFE SHUTDOWN
 
 import json
 import argparse
@@ -18,19 +19,23 @@ import queue
 import shutil #za kopiranje fajlova
 import tkinter as tk #za otvaranje fajla
 import copy
+import time
 from tkinter import filedialog
+from time import sleep
 
 
 image_registry = {}
-#format: {id: {"path": "path/to/image", "tasks": [task_id1, task_id2], "marked_for_deletion": False}}
+#format: {id: {"path": "path/to/image", "tasks": [task_id1, task_id2], "marked_for_deletion": False
+# "filters": ["greyscale", "gaussian_blur"], "processing_time": 0.5, "size_before": 512, "size_after": 1024}}
 task_registry = {}
-#format: {task_id: {"id": task_id, "id_slike": image_id, "filter": "filter", "status": "cekanje", "marked_for_deletion": False}}
+#format: {task_id: {"id": task_id, "id_slike": image_id, "filter": "filter", "status": "cekanje", "condition":condition}}
 exit_signal = threading.Event()
 command_queue = queue.Queue()
 image_counter = 0  # Brojac za ID-eve slika
 task_counter = 0  # Brojac za ID-eve zadataka
 mutex = threading.Lock()  # Mutex za sinhronizaciju pristupa registrima
 delete_condition = threading.Condition()
+completed_tasks_queue = queue.Queue()#queue za zavrsene zadatke
 
 
 def load_JSON_file(json_path):
@@ -47,7 +52,7 @@ def load_JSON_file(json_path):
 def describe_image(image_id):
     #da li slika postoji u registru
     if image_id not in image_registry:
-        print(f"image {image_id} does not exist")
+        command_queue.put(f"image {image_id} does not exist")
         return
     
     #prikupljanje informacija o slici
@@ -57,11 +62,11 @@ def describe_image(image_id):
     string = f"Description of image: {image_id}\n"
     string += f" - Path: {image_info['path']}\n"
     string += f" - For deletion: {image_info['marked_for_deletion']}\n"
-    string += f" - Associated tasks:\n"
-    '''print(f"Description of image: {image_id}")
-    print(f" - Path: {image_info['path']}")
-    print(f" - For deletion: {image_info['marked_for_deletion']}")
-    print(f" - Associated tasks:")'''
+    string += f" - Applied filters: {image_info.get('filters', [])}\n"
+    string += f" - Processing time: {image_info.get('processing_time')}\n"
+    string += f" - Size before: {image_info.get('size_before')}\n"
+    string += f" - Size after: {image_info.get('size_after')}\n"
+    string += f" - IMage used by tasks:\n"
 
     # Prikazivanje povezanih zadataka
     for task_id in image_info['tasks']:
@@ -71,11 +76,6 @@ def describe_image(image_id):
             string += f"     - Filter: {task_info['filter']}\n"
             string += f"     - Status: {task_info['status']}\n"
             string += f"     - Marked for deletion: {task_info['marked_for_deletion']}\n"
-
-            '''print(f"   - Task ID: {task_info['id']}")
-            print(f"     - Filter: {task_info['filter']}")
-            print(f"     - Status: {task_info['status']}")
-            print(f"     - Marked for deletion: {task_info['marked_for_deletion']}")'''
         else:
             string += f"   - Task ID: {task_id} not found in task registry.\n"
             #print(f"   - Task ID: {task_id} not found in task registry.")
@@ -84,7 +84,7 @@ def describe_image(image_id):
 
 def list_images():
     if not image_registry:
-        print("empty")
+        command_queue.put("empty")
         return
     string = "List of images:\n"
     for image_id, data in image_registry.items():
@@ -98,24 +98,25 @@ def delete_image(image_id):
         return
     with mutex:
         image_registry[image_id]["marked_for_deletion"] = True
-    
-    
-    flag_za_brisanje = False
-    while flag_za_brisanje == False:
-        flag_za_brisanje = True
-        with mutex:
-            tmp = image_registry[image_id]["tasks"]#jer lista moze da se menja
-            for task_id in tmp:
-                if(task_registry[task_id]["status"] != "finished"):
-                    print("waiting for filters to apply: {image_id}")
-                    flag_za_brisanje = False
-            #if not flag_za_brisanje:#da ustedimo malo performanse
-                #delete_condition.wait()
+        tasks_to_wait = [task_registry[task_id] for task_id in image_registry[image_id]["tasks"]]
+
+    for task in tasks_to_wait:
+        with task['condition']:
+            while task['status'] != "finished":
+                task['condition'].wait(timeout = 1)#ceka na nit da notify_all
 
     os.remove(image_registry[image_id]["path"])
-    del image_registry[image_id]
+    with mutex:
+        del image_registry[image_id]
     print(f"Image: {image_id} is deleted")
 
+def exit_command():#Komanda exit zaustavlja sve aktivne niti i procese na siguran način.
+    exit_signal.set()
+    shutdown()
+
+def shutdown():
+    pool.close()
+    pool.join()
 
 def main_command_thread():
     # Inicijalizacija registara i potrebnih niti/procesa
@@ -144,7 +145,8 @@ def main_command_thread():
                     print("No image selected.")
             elif command == "exit":
                 print("Exiting...")
-                exit_signal.set()#da ne bi morao opet enter da se pritisne
+                threading.Thread(target=exit_command).start()
+                #exit_signal.set()#da ne bi morao opet enter da se pritisne
             elif command:
                 # nova nit za obradu komande
                 threading.Thread(target=process_command, args=(command,)).start()
@@ -218,13 +220,13 @@ def check_and_print_messages():
 #region Image processing
 
 #najmanje id zadatka, id ulazne slike, putanja do izlazne slike
-def new_process_function(task_id, input_image_path,output_image_path, filter_):#ostali args bi bili suvisni ?!?!
+def new_process_function(origin_image_id, task_id, input_image_path,output_image_path, filter_):#ostali args bi bili suvisni ?!?!
     #procesiranje taska
 
     #print(f"in new_proces {task_registry[task_id]['status']},{task_registry[task_id]['id_slike']},{task_registry[task_id]['filter']}")
     #print(f"Processing image {image_registry[task_registry[task_id]['id_slike']]['path']}")
     print(f"{input_image_path},{filter_},{output_image_path}")
-    
+    start_time = time.time()
     image_array = load_image(input_image_path)
     #image_array = load_image(image_registry[task_registry[task_id]['id_slike']]['path'])
     if filter_ == "greyscale":
@@ -239,8 +241,21 @@ def new_process_function(task_id, input_image_path,output_image_path, filter_):#
     
     processed_image = Image.fromarray(processed_image)
     processed_image.save(f"./slike/{output_image_path}")
+    #print("saved to " +os.path.abspath(f"./slike/{output_image_path}"))
+
+    processing_time = time.time() - start_time
+    size_before = os.path.getsize(input_image_path)
+    size_after = os.path.getsize(f"./slike/{output_image_path}")
+
+    #mora da se returnuje kao tuple da bismo uneli u registar sve informacije
+    '''with mutex:
+        image_registry[task_registry[task_id]['output_image_id']]['processing_time'] = processing_time
+        image_registry[task_registry[task_id]['output_image_id']]['size_before'] = size_before
+        image_registry[task_registry[task_id]['output_image_id']]['size_after'] = size_after'''
+    #SIMULACIJA
+    sleep(20)#simulacija obrade slike (testira Condition. wait)
     print("saved to " +os.path.abspath(f"./slike/{output_image_path}"))
-    return task_id
+    return origin_image_id,task_id, processing_time, size_before, size_after
     '''
     image_array = load_image(input_image_path)
     if filter_ == "greyscale":
@@ -336,13 +351,23 @@ def add_image(image_path):
     shutil.copy(image_path, target_path)  # Kopiraj sliku
 
     with mutex:
-        image_registry[unique_id] = {"path": target_path,"created_by_task":"", "tasks": [], "marked_for_deletion": False}
+        image_registry[unique_id] = {
+            "path": target_path,
+            "created_by_task":None,
+            "tasks": [],
+            "marked_for_deletion": False,
+            "filters": [],
+            "processing_time": None,
+            "size_before": None,
+            "size_after": None
+            }
     print(f"image: {unique_id} added at {target_path}")
 
 
 
 def process_image(json_path):
     global task_counter
+    global image_counter
     #treba samo da doda u listu takskova
     try:
         id_slike_str, filter_ = load_JSON_file(json_path)
@@ -356,10 +381,41 @@ def process_image(json_path):
         print("image does not exist")
         return
     if(image_registry[id_slike]["marked_for_deletion"]):
-        print("image is marked for deletion")
+        print("image is marked for deletion, cannot process")
         return
+    
+    # Wait if the image is being processed
+    created_by_task = image_registry[id_slike]["created_by_task"]
+    if created_by_task is not None:
+        #task_to_wait = task_registry[created_by_task]
+        with task_registry[created_by_task]['condition']:
+            while task_registry[created_by_task]['status'] != "finished":
+                task_registry[created_by_task]['condition'].wait(timeout = 1)
+                print("waiting")#SIMULACIJA
+    print("prosao wait")#SIMULACIJA
     with mutex:
-        task_registry[task_counter] = {"id":task_counter, "id_slike": id_slike, "filter": filter_,"status":"waiting", "marked_for_deletion": False}
+        output_image_id = image_counter
+        image_counter += 1
+        condition = threading.Condition()
+        task_registry[task_counter] = {
+            "id": task_counter,
+            "id_slike": id_slike,
+            "filter": filter_,
+            "status": "waiting",
+            "marked_for_deletion": False,
+            "condition": condition,
+            "output_image_id": output_image_id
+        }
+        image_registry[output_image_id] = {
+            "path": None,
+            "created_by_task": task_counter,#u callbacku se vraca u queue pa setuje
+            "tasks": [],
+            "marked_for_deletion": False,
+            "filters": image_registry[id_slike]["filters"] + [filter_],
+            "processing_time": None,
+            "size_before": None,
+            "size_after": None
+        }
         image_registry[id_slike]["tasks"].append(task_counter)
         task_counter += 1
 
@@ -376,37 +432,56 @@ def process_task(task_id):
     global pool
     #procesiranje taska
     #print(f"Processing task {task_id}")
-    print("in process_task")
+    
     with mutex:
         task_info = task_registry[task_id]
         image_id = task_info["id_slike"]
         image_path = image_registry[image_id]["path"]
         filter_ = task_info["filter"]
-        task_info["status"] = "processing"
 
 #prosledjujemo registry i task_id, setujemo task na processing
 #proces ubacuje u queue zavrsene zadatke
     with mutex:
         task_registry[task_id]["status"] = "processing"
-        pool.apply_async(new_process_function, args=(task_id,image_path, f"output_{task_id}.png", filter_),callback=handle_success,error_callback=handle_error)
+        pool.apply_async(new_process_function, args=(image_id, task_id,image_path, f"output_{task_id}.png", filter_),callback=handle_success,error_callback=handle_error)
 
-    print("proces started")
 
-def handle_success(result):
+def handle_success(result):#task_id, processing_time, size_before, size_after):#prosledjujemo task_id
+
     with mutex:
-        task_registry[result]["status"] = "finished"
+        completed_tasks_queue.put(result)
+        #task_registry[result]["status"] = "finished"
+
 
 def handle_error(e):
     print("Error:", e)
 
+
+def task_completion_thread():
+    while not exit_signal.is_set():
+        try:
+            origin_image_id, task_id, processing_time, size_before, size_after = completed_tasks_queue.get(timeout=1)
+            with mutex:
+                output_path = os.path.join("./slike", f"output_{task_id}.png")
+                image_registry[task_registry[task_id]['output_image_id']]['filters'] = image_registry[origin_image_id]['filters'] + [task_registry[task_id]['filter']]
+                image_registry[task_registry[task_id]['output_image_id']]['processing_time'] = processing_time
+                image_registry[task_registry[task_id]['output_image_id']]['size_before'] = size_before
+                image_registry[task_registry[task_id]['output_image_id']]['size_after'] = size_after
+                image_registry[task_registry[task_id]['output_image_id']]['path'] = output_path
+                image_registry[task_registry[task_id]['id_slike']]['created_by_task'] = task_id
+                task_registry[task_id]["status"] = "finished"
+            with task_registry[task_id]['condition']:
+                task_registry[task_id]['condition'].notify_all()
+        except queue.Empty:
+            sleep(5)#cekamo da korisnik unese komandu
 
 if __name__ == "__main__":
     global pool
     pool = mp.Pool(mp.cpu_count())
     #main_thread = threading.Thread(target=main_command_thread)
     #main_thread.start()
+    threading.Thread(target=task_completion_thread, daemon=True).start()
     main_command_thread()
-    
-
     pool.close()
+    pool.join()
 
