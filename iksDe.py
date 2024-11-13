@@ -30,12 +30,12 @@ image_registry = {}
 task_registry = {}
 #format: {task_id: {"id": task_id, "id_slike": image_id, "filter": "filter", "status": "cekanje", "condition":condition}}
 exit_signal = threading.Event()
-command_queue = queue.Queue()
+command_queue = mp.Queue()
 image_counter = 0  # Brojac za ID-eve slika
 task_counter = 0  # Brojac za ID-eve zadataka
 mutex = threading.Lock()  # Mutex za sinhronizaciju pristupa registrima
 delete_condition = threading.Condition()
-completed_tasks_queue = queue.Queue()#queue za zavrsene zadatke
+completed_tasks_queue = mp.Queue()#queue za zavrsene zadatke
 
 
 def load_JSON_file(json_path):
@@ -66,6 +66,7 @@ def describe_image(image_id):
     string += f" - Processing time: {image_info.get('processing_time')}\n"
     string += f" - Size before: {image_info.get('size_before')}\n"
     string += f" - Size after: {image_info.get('size_after')}\n"
+    string += f" - Created by task: {image_info['created_by_task']}\n"
     string += f" - IMage used by tasks:\n"
 
     # Prikazivanje povezanih zadataka
@@ -102,7 +103,7 @@ def delete_image(image_id):
 
     for task in tasks_to_wait:
         with task['condition']:
-            while task['status'] != "finished":
+            while task['status'] != "finished":#mogao je i if jer svaki  task ima svoj condition
                 task['condition'].wait(timeout = 1)#ceka na nit da notify_all
 
     os.remove(image_registry[image_id]["path"])
@@ -168,7 +169,8 @@ def process_command(command):#za svaku komandu treba da postoji posebna nit
         parts = command.split(" ", 1)
         threading.Thread(target=process_image, args=(parts[1].strip(),)).start()
     elif command == "list":
-        list_images()
+        threading.Thread(target=list_images).start()
+        #list_images()
     elif command.startswith("describe"):
         parts = command.split(" ", 1)
         #image_id = int(command.split(" ", 1)[1])
@@ -176,7 +178,8 @@ def process_command(command):#za svaku komandu treba da postoji posebna nit
             print("no image id provided")
             return
         image_id = int(parts[1].strip())
-        describe_image(image_id)
+        threading.Thread(target=describe_image, args=(image_id,)).start()
+        #describe_image(image_id)
     elif command.startswith("delete"):
         parts = command.split(" ", 1)
         #image_id = int(command.split(" ", 1)[1])
@@ -184,7 +187,8 @@ def process_command(command):#za svaku komandu treba da postoji posebna nit
             print("no image id provided")
             return
         image_id = int(parts[1].strip())
-        delete_image(image_id)
+        threading.Thread(target=delete_image, args=(image_id,)).start()
+        #delete_image(image_id)
     else:
         print(f"Unknown command: {command}")
 
@@ -253,7 +257,7 @@ def new_process_function(origin_image_id, task_id, input_image_path,output_image
         image_registry[task_registry[task_id]['output_image_id']]['size_before'] = size_before
         image_registry[task_registry[task_id]['output_image_id']]['size_after'] = size_after'''
     #SIMULACIJA
-    sleep(20)#simulacija obrade slike (testira Condition. wait)
+    #sleep(20)#simulacija obrade slike (testira Condition. wait)
     print("saved to " +os.path.abspath(f"./slike/{output_image_path}"))
     return origin_image_id,task_id, processing_time, size_before, size_after
     '''
@@ -391,8 +395,8 @@ def process_image(json_path):
         with task_registry[created_by_task]['condition']:
             while task_registry[created_by_task]['status'] != "finished":
                 task_registry[created_by_task]['condition'].wait(timeout = 1)
-                print("waiting")#SIMULACIJA
-    print("prosao wait")#SIMULACIJA
+                #print("waiting")#SIMULACIJA
+    #print("prosao wait")#SIMULACIJA
     with mutex:
         output_image_id = image_counter
         image_counter += 1
