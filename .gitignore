@@ -10,4 +10,4 @@ venv/
 # Ignore Python cache files
 __pycache__/
 
-cifar10.py
+#cifar10.py
