@@ -26,8 +26,35 @@ def calculate_normalized_bins_histograms_withPath_(image_path):
     g_hist = np.zeros(NUM_BINS, dtype=np.float32)
     b_hist = np.zeros(NUM_BINS, dtype=np.float32)
 
+    img_array = np.array(image)
+    rArr, gArr, bArr = img_array[..., 0], img_array[..., 1], img_array[..., 2]
+
+    #flatten da bismo mogli u map da koristimo process_pixel
+    r_flattened = rArr.flatten()
+    g_flattened = gArr.flatten()
+    b_flattened = bArr.flatten()
+
+    def process_pixel(pixel_data):
+        r, g, b = pixel_data
+        r_bin = r // bin_size
+        g_bin = g // bin_size
+        b_bin = b // bin_size
+        return r_bin, g_bin, b_bin
+    
+    def update_histograms(acc, bin):
+        r_hist_acc, g_hist_acc, b_hist_acc = acc
+        r_bin, g_bin, b_bin = bin
+        r_hist_acc[r_bin] += 1
+        g_hist_acc[g_bin] += 1
+        b_hist_acc[b_bin] += 1
+        return r_hist_acc, g_hist_acc, b_hist_acc
+    
+    #map za svaki piksel
+    bins = map(process_pixel, zip(r_flattened, g_flattened, b_flattened))
+    r_hist, g_hist, b_hist = reduce(update_histograms,bins, (r_hist, g_hist, b_hist))
+
     #iteracija kroz piksele slike
-    for y in range(height):
+    '''for y in range(height):
         for x in range(width):
             r, g, b = image.getpixel((x, y))
 
@@ -39,7 +66,7 @@ def calculate_normalized_bins_histograms_withPath_(image_path):
             #povecavamo vrednost u odgovarajucem binu
             r_hist[r_bin] += 1
             g_hist[g_bin] += 1
-            b_hist[b_bin] += 1
+            b_hist[b_bin] += 1'''
 
     #normalizacija histograma(podela sa ukupnim brojem piksela)
     total_pixels = width * height
@@ -65,9 +92,32 @@ def calculate_normalized_bins_histograms(rArr,gArr,bArr):
     b_hist = np.zeros(NUM_BINS, dtype=np.float32)
 
 
+    #flatten da bismo mogli u map da koristimo process_pixel
+    r_flattened = rArr.flatten()
+    g_flattened = gArr.flatten()
+    b_flattened = bArr.flatten()
+
+    def process_pixel(pixel_data):
+        r, g, b = pixel_data
+        r_bin = r // bin_size
+        g_bin = g // bin_size
+        b_bin = b // bin_size
+        return r_bin, g_bin, b_bin
+    
+    def update_histograms(acc, bin):
+        r_hist_acc, g_hist_acc, b_hist_acc = acc
+        r_bin, g_bin, b_bin = bin
+        r_hist_acc[r_bin] += 1
+        g_hist_acc[g_bin] += 1
+        b_hist_acc[b_bin] += 1
+        return r_hist_acc, g_hist_acc, b_hist_acc
+    
+    #map za svaki piksel
+    bins = map(process_pixel, zip(r_flattened, g_flattened, b_flattened))
+    r_hist, g_hist, b_hist = reduce(update_histograms,bins, (r_hist, g_hist, b_hist))
 
     #iteracija kroz piksele slike
-    for y in range(height):
+    '''for y in range(height):
         for x in range(width):
             r, g, b = rArr[x][y],gArr[x][y],bArr[x][y]
 
@@ -79,7 +129,7 @@ def calculate_normalized_bins_histograms(rArr,gArr,bArr):
             #povecavamo vrednost u odgovarajucem binu
             r_hist[r_bin] += 1
             g_hist[g_bin] += 1
-            b_hist[b_bin] += 1
+            b_hist[b_bin] += 1'''
 
     #normalizacija histograma(podela sa ukupnim brojem piksela)
     total_pixels = width * height
