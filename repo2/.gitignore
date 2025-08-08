@@ -1,0 +1,13 @@
+# Ignore tar.gz file
+*.tar.gz
+
+# Ignore the data directory
+data/
+
+# Ignore virtual environment directory
+venv/
+
+# Ignore Python cache files
+__pycache__/
+
+#cifar10.py
